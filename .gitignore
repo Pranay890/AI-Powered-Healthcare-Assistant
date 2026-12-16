@@ -1,0 +1,51 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.envrc
+.streamlit/secrets.toml
+*.pem
+*.key
+*.p12
+*.pfx
+*.local
+
+# Local records, exports, database files and sidecars
+.clinic/
+*.db
+*.db-*
+*.db.*
+*.sqlite
+*.sqlite-*
+*.sqlite.*
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.*
+*.sql
+*.dump
+*.bak
+approved-*.json
+exports/
+uploads/
+
+# Rebuildable Python and retrieval artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.rag-cache/
+.pytest_cache/
+.ruff_cache/
+*.pkl
+*.npz
+*.faiss
+*.log
+
+# Frontend build products
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/next-env.d.ts
+frontend/*.tsbuildinfo
+.DS_Store
+Thumbs.db

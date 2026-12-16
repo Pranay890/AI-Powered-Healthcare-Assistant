@@ -1,213 +1,109 @@
-import streamlit as st
-import time
+"""Streamlit interface for synthetic examples only."""
 import os
-import google.generativeai as genai
-from dotenv import load_dotenv
-from PyPDF2 import PdfReader
-from PIL import Image
-import io
+import streamlit as st
 
-# ------------------------------------------------------
-# Load API Key
-# ------------------------------------------------------
-load_dotenv()
-genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
-
-model = genai.GenerativeModel("models/gemini-2.5-flash")
-
-# ------------------------------------------------------
-# Page Config
-# ------------------------------------------------------
-st.set_page_config(page_title="DiagnoSense – Medical Assistant", layout="wide")
-
-# ------------------------------------------------------
-# Sidebar
-# ------------------------------------------------------
-with st.sidebar:
-    st.title("⚙️ Settings")
-
-    meds = st.text_input(
-        "Current medications (optional):", placeholder="e.g., paracetamol, ibuprofen"
-    )
-
-    enable_rag = st.checkbox("Enable RAG (Evidence-based)", value=True)
-
-    st.markdown("---")
-    st.markdown("Made with ❤️ for Medi-Caps University")
-
-# ------------------------------------------------------
-# Header
-# ------------------------------------------------------
-st.markdown(
-    """
-    <h1 style="text-align:center; color:#4EA8FF;">
-        🩺 DiagnoSense – Intelligent Healthcare Assistant
-    </h1>
-    <p style="text-align:center; font-size:18px; color:#ccc;">
-        Enter your symptoms or upload medical reports for AI-powered analysis.
-    </p>
-    """,
-    unsafe_allow_html=True,
-)
+from backend import MAX_TEXT, analyze, generate
+from rag.indexer import fingerprint, load_store
+from utils.pdf_utils import extract_text_from_pdf
 
 
-# ------------------------------------------------------
-# Disease Probability Bars
-# ------------------------------------------------------
-def show_disease_likelihood(diseases):
-    st.subheader("🧪 Disease Likelihood Analysis")
-
-    for item in diseases:
-        name = item["name"]
-        prob = item["probability"]
-
-        if prob >= 70:
-            color = "#ff4d4d"
-        elif prob >= 40:
-            color = "#ffa500"
-        else:
-            color = "#4caf50"
-
-        st.markdown(f"**{name} — {prob}% likelihood**")
-
-        bar = st.empty()
-        current = 0
-        while current < prob:
-            current += 2
-            bar.markdown(
-                f"""
-                <div style="width:100%; background:#222; height:18px; border-radius:4px; margin-bottom:10px;">
-                    <div style="width:{current}%; background:{color}; height:100%; border-radius:4px;"></div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            time.sleep(0.01)
+@st.cache_resource(max_entries=2)
+def references(version):
+    return load_store(version)
 
 
-# ------------------------------------------------------
-# 🔹 SECTION 1 — Symptoms Analysis
-# ------------------------------------------------------
-st.subheader("👩‍⚕️ Describe your symptoms")
-
-symptoms = st.text_area(
-    "Symptoms:",
-    placeholder="e.g., fever, headache, body pain, sore throat…",
-    height=150,
-)
-
-if st.button("🔍 Analyze Symptoms", use_container_width=True):
-
-    if not symptoms.strip():
-        st.error("Please enter symptoms!")
-        st.stop()
-
-    with st.spinner("Analyzing your symptoms…"):
-
-        prompt = f"""
-        You are a medical diagnosis AI.
-        Symptoms: {symptoms}
-        Medications: {meds}
-
-        Provide:
-        1. Top 5 likely diseases
-        2. Probabilities (%)
-        3. Severity level
-        4. Medical advice
-        5. Follow-up questions
-        """
-
-        response = model.generate_content(prompt).text
-
-    st.subheader("📝 Medical Diagnosis Summary")
-    st.write(response)
-
-    # Dummy example bars (you can remove)
-    dummy_symptom_probs = [
-        {"name": "Flu", "probability": 65},
-        {"name": "Migraine", "probability": 42},
-        {"name": "COVID-19", "probability": 25},
-    ]
-    show_disease_likelihood(dummy_symptom_probs)
-
-# ------------------------------------------------------
-# Separator
-# ------------------------------------------------------
-st.markdown("<hr style='margin: 40px 0;'>", unsafe_allow_html=True)
-
-# ------------------------------------------------------
-# 🔹 SECTION 2 — Medical Report Upload
-# ------------------------------------------------------
-st.subheader("📄 Upload Medical Report (PDF / JPG / PNG)")
-
-uploaded_file = st.file_uploader(
-    "Upload your medical report:", type=["pdf", "jpg", "jpeg", "png"]
-)
-
-
-def extract_text_from_pdf(file):
-    pdf = PdfReader(file)
-    text = ""
-    for page in pdf.pages:
-        extracted = page.extract_text()
-        if extracted:
-            text += extracted + "\n"
-    return text
-
-
-def extract_text_from_image(file):
-    img = Image.open(file)
-    buffer = io.BytesIO()
-    img.save(buffer, format="PNG")
-    buffer.seek(0)
-
-    vision = genai.GenerativeModel("models/gemini-2.0-flash")
-    resp = vision.generate_content(
-        ["Extract the text from this medical report.", buffer]
-    )
-    return resp.text
-
-
-if uploaded_file:
-    st.info("Processing your medical report…")
-
-    if uploaded_file.type == "application/pdf":
-        report_text = extract_text_from_pdf(uploaded_file)
+def display(result):
+    if result.status == "no_match":
+        st.warning("No close reference found. Try a specific term. No explanation was generated.")
+        return
+    if result.status == "local":
+        st.info("Local search only. These are matching excerpts, not conclusions about your case.")
+    elif result.status == "provider_error":
+        st.warning("Gemini was unavailable. Showing local matches only.")
+    elif result.status == "invalid":
+        st.warning("The draft failed format or citation checks. Showing local matches only.")
+    elif result.status == "abstained":
+        st.warning("Insufficient support for an explanation. Review the matches below.")
     else:
-        report_text = extract_text_from_image(uploaded_file)
+        st.subheader("Draft for review")
+        for note in result.notes:
+            st.text(f"{note.explanation} [{note.source_id}]")
+            st.caption("Supporting text")
+            st.text(note.quote)
+        st.caption("Citation checks verify the quote and source ID. Review the interpretation yourself.")
+    st.subheader("Retrieved references")
+    for i, hit in enumerate(result.hits, 1):
+        doc = hit.passage
+        st.text(f"[{i}] {doc.source}")
+        st.text(doc.text)
+        if doc.url:
+            st.link_button("Read original on MedlinePlus", doc.url)
+    st.caption("The demo handbook is an unverified project sample.")
 
-    st.success("Report processed!")
 
-    # 🔥 Direct AI interpretation (no raw text shown)
-    with st.spinner("Analyzing your medical report…"):
+st.set_page_config(page_title="DiagnoSense")
+st.title("DiagnoSense")
+st.write("Explore report terms and symptoms before a fictional appointment.")
+st.warning("Use synthetic data only. This demo cannot diagnose, recommend treatment or assess emergencies.")
+has_key = bool(os.getenv("GOOGLE_API_KEY"))
+cloud = st.checkbox("Use Gemini for a cited explanation and image transcription",
+                    value=False, disabled=not has_key)
+if not has_key:
+    st.caption("Local search is available. Configure GOOGLE_API_KEY in .env for Gemini.")
+elif cloud:
+    st.info("Submitting sends your input and matching references to Google. Images are also sent for transcription.")
+else:
+    st.caption("Local search only. No submission goes to Gemini.")
+mode = st.radio("Input", ["Symptoms", "Report"], horizontal=True)
+with st.form("case"):
+    if mode == "Symptoms":
+        symptoms = st.text_area("Symptoms or question", max_chars=2000,
+                                placeholder="For example, fatigue and headache")
+        meds = st.text_input("Medication context (optional, no interaction check)", max_chars=250)
+    else:
+        upload = st.file_uploader("Sample report, up to 5 MB. Images require Gemini.",
+                                  type=["pdf", "jpg", "jpeg", "png"])
+        pasted = st.text_area("Or paste report text", max_chars=MAX_TEXT,
+                              placeholder="For example, CBC, hemoglobin and TSH")
+    submit = st.form_submit_button("Explain with references" if cloud else "Search references")
 
-        prompt = f"""
-        You are an advanced AI medical specialist.
-        Analyze the following medical report and provide:
-
-        1. Summary of key findings  
-        2. Probable diseases (top 5)  
-        3. Disease likelihoods (%)  
-        4. Abnormal / critical values  
-        5. Recommended tests  
-        6. Treatment advice  
-        7. Whether urgent care is needed  
-
-        DO NOT return raw extracted text.
-        ONLY return the clean medical interpretation.
-
-        Report:
-        {report_text}
-        """
-
-        analysis = model.generate_content(prompt).text
-
-    st.subheader("🧠 AI Medical Report Interpretation")
-    st.write(analysis)
-
-    dummy_pdf_probs = [
-        {"name": "Anemia", "probability": 55},
-        {"name": "Viral Infection", "probability": 32},
-        {"name": "Thyroid Dysfunction", "probability": 22},
-    ]
-    show_disease_likelihood(dummy_pdf_probs)
+if submit:
+    if mode == "Symptoms":
+        if not symptoms.strip():
+            st.error("Enter a question or symptoms.")
+            st.stop()
+        text = symptoms.strip()
+        if meds.strip():
+            text += "\nMedication context: " + meds.strip()
+    else:
+        if bool(upload) == bool(pasted.strip()):
+            st.error("Provide exactly one report, either a file or pasted text.")
+            st.stop()
+        text = pasted
+        if upload:
+            if upload.size > 5 * 1024 * 1024:
+                st.error("Choose a file up to 5 MB.")
+                st.stop()
+            try:
+                if upload.name.lower().endswith(".pdf"):
+                    text = extract_text_from_pdf(upload.getvalue())
+                elif cloud:
+                    from utils.ocr import extract_text_from_image
+                    text = extract_text_from_image(upload.getvalue())
+                else:
+                    st.error("Images require Gemini. Paste text for local search.")
+                    st.stop()
+            except Exception:
+                st.error("Could not read this report. Use a text PDF of up to 20 pages or paste the text.")
+                st.stop()
+    if not text.strip() or len(text) > MAX_TEXT:
+        st.error(f"Enter readable text up to {MAX_TEXT:,} characters.")
+        st.stop()
+    with st.spinner("Searching the reference library…"):
+        try:
+            store = references(fingerprint())
+            answer = analyze(store, text, mode.lower(), generate if cloud else None)
+        except Exception:
+            st.error("Search unavailable. Check the reference files and run python -m rag.indexer.")
+            st.stop()
+    display(answer)
